@@ -201,7 +201,7 @@ flowchart LR
 | Landing folder | `/tmp/norgespris-landing/dev` | `/tmp/norgespris-landing/prod` |
 | Database | `norgespris_dev` | `norgespris_prod` |
 | Period | `NORGESPRIS_DEV_START_MONTH` / `_END_MONTH` | `NORGESPRIS_PROD_START_MONTH` (2024-01) / `_END_MONTH` (empty = up to last complete month) |
-| Triggered by | push to a `dev_*` branch, manual | push to `main` (after review), monthly schedule, manual |
+| Triggered by | push to a `dev_*` branch, manual | push to `main` (after review), daily schedule (06:00 UTC), manual |
 | GitHub environment | `dev` | `main` (required reviewers) |
 
 Both environments run the **same code**; only these settings differ. See [pipelines.md](pipelines.md) for the workflows.

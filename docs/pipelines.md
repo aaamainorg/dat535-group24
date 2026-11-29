@@ -147,7 +147,7 @@ All three workflows run on the **self-hosted runner** (your machine, see [setup.
 |---|---|---|---|---|---|
 | `norgespris-dev.yml` – *Dev Pipeline* | push to any `dev_*` branch (`dev_silver`, `dev_gold`, …); manual | `dev` | dev | lint → tests → `all` | group `norgespris-dev` |
 | `norgespris-prod.yml` – *Production Pipeline* | push to `main` (after a reviewed PR); manual with a **stage** choice (`all`, `bronze`, `postgres`, `silver`, `gold`) | `main` (required reviewers → approval click) | prod | lint → tests → chosen stage | group `norgespris-prod` |
-| `pipeline.yml` – *Pipeline* (scheduled) | **monthly, 7th at 06:00 UTC** (`0 6 7 * *` – Elhub publishes last month's file on the 6th); manual | `main` | prod | lint → tests → `all` | group `norgespris-prod` (never overlaps prod) |
+| `pipeline.yml` – *Pipeline* (scheduled) | **daily at 06:00 UTC** (`0 6 * * *` – delta: the new days + the 7 newest again); manual | `main` | prod | lint → tests → `all` | group `norgespris-prod` (never overlaps prod) |
 
 **Steps of every workflow:**
 
@@ -175,7 +175,7 @@ A failing lint or test stops the workflow **before** any data is touched.
 
 **Security:** `permissions: contents: read`; no `pull_request` trigger (public repo + self-hosted runner); prod needs an approval.
 
-**Missed schedule:** a scheduled run only starts if the runner is online. If the machine was off on the 7th, start *Actions → Pipeline →
+**Missed schedule:** a scheduled run only starts if the runner is online. If the machine was off at 06:00 UTC, start *Actions → Pipeline →
 Run workflow* by hand.
 
 ## 6. Branches and releases
@@ -186,7 +186,7 @@ flowchart LR
     dw --> ddb[("norgespris_dev")]
     dev -- "pull request + review" --> main["branch main"]
     main -- "merge" --> pw["Prod workflow<br/>waits for approval"]
-    cron["7th of every month<br/>06:00 UTC"] --> sw["Scheduled workflow<br/>pipeline.yml"]
+    cron["every day<br/>06:00 UTC"] --> sw["Scheduled workflow<br/>pipeline.yml"]
     main -. "code" .-> sw
     pw --> pdb[("norgespris_prod")]
     sw --> pdb
@@ -195,7 +195,7 @@ flowchart LR
 1. Work on a `dev_<topic>` branch (`dev_silver`, `dev_gold`, …). Every push runs the **dev** workflow (dev database and folder only).
 2. When dev is green: open a **pull request** `dev_<topic> → main`, review it, merge.
 3. The merge runs the **prod** workflow; it waits for an approval (environment `main`) and then writes to `norgespris_prod`.
-4. The scheduled workflow refreshes prod every month from `main`.
+4. The scheduled workflow refreshes prod every day from `main`.
 
 Commit messages: `type(layer): what` – e.g. `feat(gold): uptake table`, `fix(silver): private split`, `docs: pipelines`.
 
