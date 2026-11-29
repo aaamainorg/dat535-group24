@@ -3,8 +3,10 @@ name: Pipeline
 permissions:
   contents: read
 
-# Scheduled production refresh. Elhub publishes a month's data after the month ends,
-# so once a month is enough. Also startable by hand.
+# Scheduled production refresh, every day: Elhub publishes each day's consumption during
+# the next day, and the delta load only fetches the new days (+ the 7 newest again).
+# Keep NORGESPRIS_LOAD_MODE = delta for daily runs - "full" would ask Elhub for every day
+# of the period, every day. Also startable by hand.
 #
 # NOTE for a runner on your own laptop: a scheduled run only starts if the runner is
 # online at that moment. If the laptop was asleep, the run waits in the queue until the
@@ -13,14 +15,15 @@ permissions:
 # This job uses the "main" environment (so it can read secrets stored there).
 # If "main" has required reviewers, every scheduled run waits for an approval click -
 # remove the "environment: main" line if the secrets are repository secrets and you
-# want the monthly run to start on its own.
+# want the daily run to start on its own.
 on:
   workflow_dispatch:
   schedule:
+    # GitHub reads cron in UTC: 06:00 UTC = 07:00 Norwegian winter time, 08:00 summer time.
     # Alternative intervals (uncomment one and comment out the active line below):
-    #- cron: "0 6 * * *"     # every day at 06:00 UTC
     #- cron: "0 6 * * 1"     # every Monday at 06:00 UTC
-    - cron: "0 6 5 * *"      # active: monthly, the 5th at 06:00 UTC (last month's Elhub data is ready)
+    #- cron: "0 6 7 * *"     # monthly, the 7th at 06:00 UTC (Elhub publishes last month's file on the 6th)
+    - cron: "0 6 * * *"      # active: every day at 06:00 UTC
 
 concurrency:
   group: norgespris-prod
@@ -37,6 +40,11 @@ jobs:
       # Same period as norgespris-prod.yml - both write to the same prod data.
       NORGESPRIS_PROD_START_MONTH: ${{ vars.NORGESPRIS_PROD_START_MONTH || '2024-01' }}
       NORGESPRIS_PROD_END_MONTH: ${{ vars.NORGESPRIS_PROD_END_MONTH || '' }}
+      # Repository variables are NOT passed to the job automatically - each one must be listed here.
+      # Load mode: delta = only new days/months after the first run, full = everything again every run.
+      NORGESPRIS_LOAD_MODE: ${{ vars.NORGESPRIS_LOAD_MODE || 'delta' }}
+      NORGESPRIS_DELTA_MONTHS: ${{ vars.NORGESPRIS_DELTA_MONTHS || '1' }}
+      NORGESPRIS_LANDING_ROOT: ${{ vars.NORGESPRIS_LANDING_ROOT || '/tmp/norgespris-landing' }}
       # PostgreSQL on the runner machine: password = secret, the rest variables with defaults.
       NORGESPRIS_PG_PASSWORD: ${{ secrets.NORGESPRIS_PG_PASSWORD }}
       NORGESPRIS_PG_HOST: ${{ vars.NORGESPRIS_PG_HOST || 'localhost' }}

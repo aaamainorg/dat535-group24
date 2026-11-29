@@ -35,6 +35,11 @@ jobs:
       # Keep these the same as in pipeline.yml - both write to the same prod data.
       NORGESPRIS_PROD_START_MONTH: ${{ vars.NORGESPRIS_PROD_START_MONTH || '2024-01' }}
       NORGESPRIS_PROD_END_MONTH: ${{ vars.NORGESPRIS_PROD_END_MONTH || '' }}
+      # Repository variables are NOT passed to the job automatically - each one must be listed here.
+      # Load mode: delta = only new days/months after the first run, full = everything again every run.
+      NORGESPRIS_LOAD_MODE: ${{ vars.NORGESPRIS_LOAD_MODE || 'delta' }}
+      NORGESPRIS_DELTA_MONTHS: ${{ vars.NORGESPRIS_DELTA_MONTHS || '1' }}
+      NORGESPRIS_LANDING_ROOT: ${{ vars.NORGESPRIS_LANDING_ROOT || '/tmp/norgespris-landing' }}
       # PostgreSQL on the runner machine: password = secret, the rest variables with defaults.
       NORGESPRIS_PG_PASSWORD: ${{ secrets.NORGESPRIS_PG_PASSWORD }}
       NORGESPRIS_PG_HOST: ${{ vars.NORGESPRIS_PG_HOST || 'localhost' }}

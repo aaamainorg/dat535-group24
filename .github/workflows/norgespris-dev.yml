@@ -31,6 +31,11 @@ jobs:
       # falling back to the values below. Empty end month = last complete month.
       NORGESPRIS_DEV_START_MONTH: ${{ vars.NORGESPRIS_DEV_START_MONTH || '2026-10' }}
       NORGESPRIS_DEV_END_MONTH: ${{ vars.NORGESPRIS_DEV_END_MONTH || '2026-10' }}
+      # Repository variables are NOT passed to the job automatically - each one must be listed here.
+      # Load mode: delta = only new days/months after the first run, full = everything again every run.
+      NORGESPRIS_LOAD_MODE: ${{ vars.NORGESPRIS_LOAD_MODE || 'delta' }}
+      NORGESPRIS_DELTA_MONTHS: ${{ vars.NORGESPRIS_DELTA_MONTHS || '1' }}
+      NORGESPRIS_LANDING_ROOT: ${{ vars.NORGESPRIS_LANDING_ROOT || '/tmp/norgespris-landing' }}
       # PostgreSQL on the runner machine: password = secret, the rest variables with defaults.
       NORGESPRIS_PG_PASSWORD: ${{ secrets.NORGESPRIS_PG_PASSWORD }}
       NORGESPRIS_PG_HOST: ${{ vars.NORGESPRIS_PG_HOST || 'localhost' }}

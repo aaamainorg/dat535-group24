@@ -84,7 +84,7 @@ FROM gold.agg_norgespris_effect WHERE level = 'national';                       
 └── .github/workflows/
     ├── norgespris-dev.yml        # push to dev_* branches / manual -> lint, tests, pipeline (dev)
     ├── norgespris-prod.yml       # push to main / manual          -> lint, tests, pipeline (prod, approval)
-    └── pipeline.yml              # monthly schedule / manual      -> lint, tests, pipeline (prod)
+    └── pipeline.yml              # daily schedule / manual        -> lint, tests, pipeline (prod)
 ```
 
 Data is **not** stored in git: raw files go to `/tmp/norgespris-landing/<dev|prod>/`, tables to the PostgreSQL databases
