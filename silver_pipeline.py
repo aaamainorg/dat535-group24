@@ -22,7 +22,7 @@ from pyspark import StorageLevel                                # persist big in
 from pyspark.sql import functions as F                          # built-in column functions
 from pyspark.sql.window import Window                           # "newest version per key" (row_number over a window)
 
-from bronze_pipeline import ENV, month_range, last_complete_month, next_month  # dev/prod + the period from .env
+from bronze_pipeline import ENV, month_range, period_end      # dev/prod + the period from .env
 from bronze_to_postgres import get_spark, PG_URL, PG_PROPERTIES, PG_PASSWORD  # same Spark + database settings as Bronze
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")  # log format: time - logger - level - message
@@ -117,13 +117,13 @@ def conform(df, table):                                         # make a DataFra
     return df.select(*[F.col(name).cast(dtype).alias(name) for name, dtype in SILVER_SCHEMAS[table]])  # cast + order the columns
 
 
-def silver_period():                                            # first and last day of the period
-    """(first day, last day) of the period in .env - the same months the Frost download uses."""
+def silver_period(today=None):                                  # first and last day of the period
+    """(first day, last day) of the period in .env - the same days the downloads use.
+    Empty end month = up to yesterday; a set end month = its last day (never after yesterday)."""
     start, end = month_range()                                  # e.g. ('2024-01', None) in prod
-    end = end or last_complete_month()                          # None = up to the last complete month
     first_day = date.fromisoformat(f"{start}-01")               # 2024-01 -> 2024-01-01
-    last_day = date.fromisoformat(f"{next_month(end)}-01") - timedelta(days=1)  # 2026-10 -> 2026-10-31
-    return first_day, last_day                                  # e.g. (2024-01-01, 2026-10-31)
+    last_day = period_end(end, today)[1]                        # e.g. 2026-11-28 (empty end) or 2026-10-31
+    return first_day, last_day                                  # e.g. (2024-01-01, 2026-11-28)
 
 
 def in_period(df, first_day, last_day):                         # keep only rows inside the period

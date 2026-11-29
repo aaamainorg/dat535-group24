@@ -474,7 +474,7 @@ erDiagram
     }
     check_results {
         text run_id
-        text check_id "G-01 ... G-12"
+        text check_id "G-01 ... G-13"
         text severity
         double gold_value
         double expected_value

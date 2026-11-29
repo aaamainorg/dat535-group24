@@ -41,6 +41,7 @@ HDD_BASE_C = 17.0                                               # heating degree
 MIN_DAYS_BEFORE = 180                                           # a result is "reliable" with >= 180 days before the start ...
 MIN_DAYS_AFTER = 28                                             # ... >= 28 days after the start ...
 MIN_R2 = 0.3                                                    # ... and when temperature explains >= 30 % of the daily variation
+MAIN_MEASURE = "kwh_per_household"                              # the main measure of the dashboard (check G-13)
 STAGE, LIVE, PREVIOUS = "gold_stage", "gold", "gold_previous"   # build -> check -> publish; the version before is kept
 
 
@@ -685,6 +686,11 @@ def gold_checks(s=STAGE):                                       # all checks as 
         ("G-10", "warning", "days since the newest consumption day (fresh data)",  # G-10: fresh data (warning)
          f"SELECT current_date - MAX(d.date) FROM {s}.fact_consumption_daily f "  # ... days since the newest day ...
          f"JOIN {s}.dim_date d ON d.date_key = f.date_key", "SELECT 45", "at_most"),  # ... at most 45
+        ("G-13", "error" if ENV == "prod" else "warning",       # G-13: the answer exists (prod: blocks publishing)
+         f"before-and-after result: a national {MAIN_MEASURE} value (needs days before 1 Oct 2025 in the period)",  # what is checked
+         f"SELECT COUNT(*) FROM {s}.agg_norgespris_effect WHERE level = 'national' "  # national rows ...
+         f"AND measure = '{MAIN_MEASURE}' AND adjusted_change_pct IS NOT NULL",  # ... of the main measure, with a value
+         "SELECT 1", "equal"),                                  # ... exactly one
     ]                                                           # end of the list
     return checks                                               # all checks
 

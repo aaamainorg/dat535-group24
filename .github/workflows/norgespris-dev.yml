@@ -28,9 +28,9 @@ jobs:
       NORGESPRIS_ENV: dev                # -> landing /tmp/norgespris-landing/dev, database norgespris_dev
       FROST_CLIENT_ID: ${{ secrets.FROST_CLIENT_ID }}   # required: secret (the .env file is not in git)
       # Period to fetch: repository variables (Settings -> Secrets and variables -> Actions -> Variables),
-      # falling back to the values below. Empty end month = last complete month.
-      NORGESPRIS_DEV_START_MONTH: ${{ vars.NORGESPRIS_DEV_START_MONTH || '2026-10' }}
-      NORGESPRIS_DEV_END_MONTH: ${{ vars.NORGESPRIS_DEV_END_MONTH || '2026-10' }}
+      # falling back to the values below. End month "latest" (or empty) = up to yesterday.
+      NORGESPRIS_DEV_START_MONTH: ${{ vars.NORGESPRIS_DEV_START_MONTH || '2024-01' }}
+      NORGESPRIS_DEV_END_MONTH: ${{ vars.NORGESPRIS_DEV_END_MONTH || 'latest' }}
       # Repository variables are NOT passed to the job automatically - each one must be listed here.
       # Load mode: delta = only new days/months after the first run, full = everything again every run.
       NORGESPRIS_LOAD_MODE: ${{ vars.NORGESPRIS_LOAD_MODE || 'delta' }}
