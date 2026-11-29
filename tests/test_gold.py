@@ -180,6 +180,15 @@ def test_consumption_bands_and_uptake_share(built):             # band labels an
     assert uptake.kwh_share == 0.25                                               # 20 / (20 + 60)
 
 
+def test_g13_blocks_publishing_in_prod_only(monkeypatch):       # the answer must exist (G-13)
+    for env, severity in (("prod", "error"), ("dev", "warning")):  # prod blocks, dev only warns
+        monkeypatch.setattr(gp, "ENV", env)                     # this environment
+        g13 = [c for c in gp.gold_checks("gold_stage") if c[0] == "G-13"][0]  # the check
+        assert g13[1] == severity                               # error in prod, warning in dev
+        assert "level = 'national'" in g13[3] and gp.MAIN_MEASURE in g13[3]  # national row of the main measure
+        assert g13[4] == "SELECT 1" and g13[5] == "equal"       # exactly one such row
+
+
 def test_checks_cover_every_table():                            # the check list is complete
     ids = [c[0] for c in gp.gold_checks("gold_stage")]          # all check ids
     assert len(ids) == len(set(ids))                                              # every check id is unique

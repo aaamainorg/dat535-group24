@@ -230,11 +230,15 @@ def test_norgespris_count_real_elhub_rows(spark, municipalities):  # the real fi
 
 
 def test_silver_period_from_env(monkeypatch):                   # period from the settings
+    today = date(2026, 11, 29)                                  # a fixed "today" for the test
     monkeypatch.setattr(sp, "month_range", lambda: ("2024-01", "2026-10"))  # fixed period
-    assert sp.silver_period() == (date(2024, 1, 1), date(2026, 10, 31))     # whole months, both ends included
-    monkeypatch.setattr(sp, "month_range", lambda: ("2024-01", None))      # empty end = last complete month
-    monkeypatch.setattr(sp, "last_complete_month", lambda: "2024-02")  # fixed last complete month
-    assert sp.silver_period() == (date(2024, 1, 1), date(2024, 2, 29))      # leap year
+    assert sp.silver_period(today) == (date(2024, 1, 1), date(2026, 10, 31))  # whole months, both ends included
+    monkeypatch.setattr(sp, "month_range", lambda: ("2024-01", None))      # empty end month ...
+    assert sp.silver_period(today) == (date(2024, 1, 1), date(2026, 11, 28))  # ... = up to yesterday
+    monkeypatch.setattr(sp, "month_range", lambda: ("2024-01", "2026-11"))  # end month not over yet ...
+    assert sp.silver_period(today) == (date(2024, 1, 1), date(2026, 11, 28))  # ... -> stops at yesterday
+    monkeypatch.setattr(sp, "month_range", lambda: ("2024-01", "2024-02"))  # leap year
+    assert sp.silver_period(today)[1] == date(2024, 2, 29)      # last day of February 2024
 
 
 def test_in_period_keeps_both_ends(spark):                      # period filter

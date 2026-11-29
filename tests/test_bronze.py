@@ -257,8 +257,10 @@ def test_frost_404_is_no_data_not_failure(landing, monkeypatch):  # 404 from Fro
 def test_month_range_from_environment(monkeypatch):             # period from the environment
     monkeypatch.setattr(bp, "ENV", "prod")                      # prod environment
     monkeypatch.setenv("NORGESPRIS_PROD_START_MONTH", "2023-11")  # prod start
-    monkeypatch.setenv("NORGESPRIS_PROD_END_MONTH", "")                     # empty = last complete month
+    monkeypatch.setenv("NORGESPRIS_PROD_END_MONTH", "")                     # empty = up to yesterday
     assert bp.month_range() == ("2023-11", None)                # start, no end
+    monkeypatch.setenv("NORGESPRIS_PROD_END_MONTH", "Latest")   # 'latest' (GitHub variables cannot be empty)
+    assert bp.month_range() == ("2023-11", None)                # same as empty
 
     monkeypatch.setattr(bp, "ENV", "dev")                                   # dev reads the DEV keys
     monkeypatch.setenv("NORGESPRIS_DEV_START_MONTH", "2025-09")  # dev start
@@ -273,6 +275,14 @@ def test_month_range_rejects_missing_or_wrong_format(monkeypatch, start, end):  
     monkeypatch.setenv("NORGESPRIS_DEV_END_MONTH", end or "")   # test end value
     with pytest.raises(ValueError, match="YYYY-MM"):            # expect a clear error ...
         bp.month_range()                                        # ... from month_range()
+
+
+def test_period_end_empty_means_yesterday():                    # end of the period
+    today = date(2026, 11, 29)                                  # a fixed "today"
+    assert bp.period_end(None, today) == ("2026-11", date(2026, 11, 28))      # empty end month = up to yesterday
+    assert bp.period_end("2026-10", today) == ("2026-10", date(2026, 10, 31))  # a finished end month: its last day
+    assert bp.period_end("2026-11", today) == ("2026-11", date(2026, 11, 28))  # current end month: up to yesterday
+    assert bp.period_end(None, date(2026, 12, 1)) == ("2026-11", date(2026, 11, 30))  # on the 1st: the month before
 
 
 def test_month_helpers():                                       # month helper functions

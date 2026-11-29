@@ -81,10 +81,12 @@ DELTA_MONTHS = int(os.environ.get("NORGESPRIS_DELTA_MONTHS", "1"))  # delta: alw
 
 
 def month_range():                                              # the period for dev or prod from .env
-    """(start, end) months for the current environment from .env; end is None = up to the last complete month."""
+    """(start, end) months for the current environment from .env; end is None = up to yesterday (see period_end).
+    END_MONTH may be empty or 'latest' (GitHub variables cannot be empty) - both mean 'up to yesterday'."""
     prefix = f"NORGESPRIS_{ENV.upper()}"                       # NORGESPRIS_DEV or NORGESPRIS_PROD
     start = os.environ.get(f"{prefix}_START_MONTH", "").strip()  # e.g. "2025-09"
-    end = os.environ.get(f"{prefix}_END_MONTH", "").strip() or None  # empty -> None
+    end = os.environ.get(f"{prefix}_END_MONTH", "").strip()     # e.g. "2026-10", "latest" or ""
+    end = None if end.lower() in ("", "latest") else end        # empty or 'latest' -> None = up to yesterday
     for key, value in ((f"{prefix}_START_MONTH", start), (f"{prefix}_END_MONTH", end)):  # check both settings the same way
         if value is None and key.endswith("END_MONTH"):        # an empty end month is allowed
             continue                                            # empty end month is fine -> next setting
@@ -228,6 +230,17 @@ def last_complete_month(today=None):                            # the newest mon
     return f"{y:04d}-{m:02d}"                                   # back to 'YYYY-MM'
 
 
+def period_end(end, today=None):                                # last month and last day of the period
+    """(end month, last day) for END_MONTH from .env. Empty (None) = up to YESTERDAY, the newest day Elhub has
+    published, so a daily run always includes the newest data. A set END_MONTH ends on its last day, but never
+    after yesterday (days that have not happened yet have no data)."""
+    yesterday = (today or date.today()) - timedelta(days=1)     # the newest day with data
+    if not end:                                                 # empty END_MONTH ...
+        return yesterday.isoformat()[:7], yesterday             # ... -> e.g. ('2026-11', 2026-11-28)
+    last = date.fromisoformat(f"{next_month(end)}-01") - timedelta(days=1)  # last day of END_MONTH
+    return end, min(last, yesterday)                            # e.g. ('2026-10', 2026-10-31)
+
+
 def delta_url(cfg, month):                                      # the URL of one month of a source
     """'...-all-en-{month}-00.csv' -> '...-all-en-2026-10-00.csv' (data.elhub.no: day 00 = the whole month)."""
     return cfg["delta_url"].format(month=month)                 # fill in the month
@@ -244,7 +257,7 @@ def delta_months(state, dataset):                               # months a delta
     """Months from the newest month already in landing to the end of the period (at least the last DELTA_MONTHS).
     None = nothing in landing yet -> the caller does a full load first."""
     start, end = month_range()                                  # the period from .env
-    months = month_list(start, end or last_complete_month())    # every month of the period
+    months = month_list(start, period_end(end)[0])              # every month of the period (empty end = up to yesterday)
     loaded = [r for r in state["manifest"] if r["dataset"] == dataset  # earlier files of this dataset ...
               and r["status"] in ("ingested", "skipped_duplicate", "no_data")]  # ... that are in landing (or known empty)
     if not loaded or not months:                                # first run (or an empty period) ...
@@ -284,11 +297,9 @@ def elhub_window(period):                                       # startDate and 
 
 
 def elhub_days(today=None):                                     # the days to ask Elhub for
-    """Every day from the first day of the start month to yesterday (or to the end month's last day, if earlier)."""
+    """Every day from the first day of the start month to the last day of the period (see period_end)."""
     start, end = month_range()                                  # the period from .env
-    last = (today or date.today()) - timedelta(days=1)          # yesterday: Elhub publishes a day during the next day
-    if end:                                                     # an end month is set ...
-        last = min(last, date.fromisoformat(f"{next_month(end)}-01") - timedelta(days=1))  # ... stop at its last day
+    last = period_end(end, today)[1]                            # yesterday, or the end month's last day if earlier
     first = date.fromisoformat(f"{start}-01")                   # first day of the start month
     return [first + timedelta(days=i) for i in range((last - first).days + 1)]  # every day (empty if last < first)
 
@@ -493,7 +504,7 @@ def frost_observation_requests(state, cfg):                     # all Frost obse
     groups = [ids[i:i + n] for i in range(0, len(ids), n)]       # [[SN..100 ids], [SN..], ...]
     layout = hashlib.sha256(",".join(ids).encode("utf-8")).hexdigest()[:12]  # id of this station grouping (in file names)
     start, end = month_range()                                   # period for dev or prod, from .env
-    months = month_list(start, end or last_complete_month())     # None = up to the last complete month
+    months = month_list(start, period_end(end)[0])               # empty end = up to the current month (yesterday)
     if LOAD_MODE == "delta":                                     # delta: only the newest month(s) ...
         months = delta_months(state, cfg["dataset"]) or months   # ... (None on the first run -> the whole period)
     recent = set(months[-REDOWNLOAD_RECENT_MONTHS:])             # always re-request the newest months

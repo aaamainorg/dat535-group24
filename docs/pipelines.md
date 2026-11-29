@@ -61,7 +61,7 @@ and show the results.
 | **silver** (`silver_pipeline.run_silver`) | `bronze.*` | `silver.*`, `silver.rejects` (replaced), `silver.quality_metrics` (appended) | full rebuild | required Bronze table missing; **duplicate keys > 0** | ≈ 10 min |
 | **gold** (`gold_pipeline.run_gold`) | `silver.*` | `gold_stage.*` → `gold.*` (+ `gold_previous.*`), `gold.publish_log`, `gold.check_results`, `_gold_summary.md` | full rebuild; published only if all error checks pass | required Silver table missing; an **error check** fails; publishing fails | ≈ 1.5 min |
 
-**Period:** Frost downloads and all Silver tables cover `NORGESPRIS_<ENV>_START_MONTH` … `_END_MONTH` (empty end = last complete month).
+**Period:** Frost downloads and all Silver tables cover `NORGESPRIS_<ENV>_START_MONTH` … `_END_MONTH` (end month empty or `latest` = up to yesterday, so a daily run includes the newest day).
 
 ### Full and delta load
 
@@ -114,7 +114,7 @@ sequenceDiagram
     G->>ST: DROP + CREATE schema gold_stage
     G->>S: read (by month, JDBC)
     G->>ST: write dimensions, facts, agg_* tables
-    G->>ST: run checks G-01 … G-12 (SQL in PostgreSQL)
+    G->>ST: run checks G-01 … G-13 (SQL in PostgreSQL)
     alt all error checks pass
         G->>ST: add primary + foreign keys
         rect rgb(238, 244, 251)

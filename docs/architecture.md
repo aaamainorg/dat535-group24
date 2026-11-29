@@ -200,7 +200,7 @@ flowchart LR
 | Selected by | `NORGESPRIS_ENV=dev` (default) | `NORGESPRIS_ENV=prod` |
 | Landing folder | `/tmp/norgespris-landing/dev` | `/tmp/norgespris-landing/prod` |
 | Database | `norgespris_dev` | `norgespris_prod` |
-| Period | `NORGESPRIS_DEV_START_MONTH` / `_END_MONTH` | `NORGESPRIS_PROD_START_MONTH` (2024-01) / `_END_MONTH` (empty = up to last complete month) |
+| Period | `NORGESPRIS_DEV_START_MONTH` / `_END_MONTH` | `NORGESPRIS_PROD_START_MONTH` (2024-01) / `_END_MONTH` (empty or `latest` = up to yesterday) |
 | Triggered by | push to a `dev_*` branch, manual | push to `main` (after review), daily schedule (06:00 UTC), manual |
 | GitHub environment | `dev` | `main` (required reviewers) |
 
@@ -230,7 +230,7 @@ Both environments run the **same code**; only these settings differ. See [pipeli
 | Checksums, schema change flag, manifest | Landing | [data-quality.md §2](data-quality.md#2-landing-and-bronze) |
 | Load log, lineage columns | Bronze | [data-quality.md §2](data-quality.md#2-landing-and-bronze) |
 | Reject rules (`CONS-01`, `SSB-01`, …), quality metrics per run, unique keys | Silver | [data-quality.md §3](data-quality.md#3-silver) |
-| Checks G-01 … G-12 against Silver, publish gate, publish log | Gold | [data-quality.md §4](data-quality.md#4-gold) |
+| Checks G-01 … G-13 against Silver, publish gate, publish log | Gold | [data-quality.md §4](data-quality.md#4-gold) |
 | Unit tests (72) + lint before every pipeline run | CI | [pipelines.md](pipelines.md) |
 | A stage that fails stops the run (Gold is never built from a failed Silver) | `run_pipeline.py` | [pipelines.md](pipelines.md) |
 

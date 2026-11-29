@@ -28,7 +28,7 @@ Overview of the layers: [architecture.md](architecture.md) · tables: [data-mode
 flowchart LR
     L["Landing<br/>checksum · header · schema_status"] --> B["Bronze<br/>load log · lineage columns"]
     B --> S["Silver<br/>reject rules · quality_metrics<br/>duplicate_keys = 0"]
-    S --> G["gold_stage<br/>checks<br/>G-01 to G-12"]
+    S --> G["gold_stage<br/>checks<br/>G-01 to G-13"]
     G -- "all error checks pass" --> P["gold (published)<br/>publish_log: published"]
     G -- "an error check fails" --> X["gold unchanged<br/>publish_log: blocked<br/>red workflow run"]
     S -- "duplicate keys > 0" --> F["Silver stage failed<br/>Gold does not run"]
@@ -115,6 +115,7 @@ to **`gold.check_results`**; the run is logged in **`gold.publish_log`**.
 | **G-10** | warning | days since the newest consumption day | ≤ 45 (freshness) |
 | **G-11** | error | Σ kWh in `fact_private_split_daily` | Σ (household + cabin) in `silver.private_split_daily` |
 | **G-12** | warning | Σ kWh in `fact_private_split_daily` | Σ private kWh of known municipalities (differs only where no key was found) |
+| **G-13** | **error in prod**, warning in dev | national rows of `kwh_per_household` with a value in `agg_norgespris_effect` | 1 – the dashboard's answer exists (the period must contain days before 1 Oct 2025) |
 
 **Publishing rule:** all *error* checks pass → primary and foreign keys are added → the tables are moved from `gold_stage` to `gold` in **one
 transaction**; the old tables move to `gold_previous`. Any error check fails → nothing is moved, `publish_log.status = 'blocked'`, the workflow
