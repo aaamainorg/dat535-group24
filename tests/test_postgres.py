@@ -1,12 +1,13 @@
 """
 Tests for bronze_to_postgres.py  (run with: pytest -q tests/)
 
-These only test the pure-Python parts (settings and fingerprint), so they need
-neither a running PostgreSQL nor a Spark session. The real load is checked by
-running the stage: python run_pipeline.py postgres
+These test the pure-Python parts (settings, fingerprint, delta bookkeeping) and
+the Elhub JSON reader with a local Spark session - no running PostgreSQL needed.
+The real load is checked by running the stage: python run_pipeline.py postgres
 """
 
 import importlib                                                # reload a module with new settings
+import json                                                     # write fake Elhub JSON
 import os                                                       # paths and environment variables
 import sys                                                      # change the import path
 
@@ -65,7 +66,8 @@ def test_missing_or_placeholder_password_fails_clearly(monkeypatch):  # no passw
 def test_delta_datasets_are_the_time_series():                  # which tables can be appended to
     module = importlib.import_module("bronze_to_postgres")      # the module as it is
     delta = {c["dataset"] for c in module.SOURCES if module.has_delta(c)}  # datasets loaded month by month
-    assert delta == {"consumption_per_group_municipality_hour",            # Elhub hourly consumption
+    assert delta == {"consumption_per_group_municipality_hour",            # Elhub hourly consumption (day files)
+                     "norgespris_consumption_per_group_eac_mba",           # Norgespris per price area (month files)
                      "norgespris_count_per_municipality_consumption_group",  # Norgespris meters per municipality
                      "frost_observations"}                                 # daily temperature
 
@@ -86,3 +88,42 @@ def test_only_month_files_are_appended():                       # full files rep
     assert pg.is_month_file("/tmp/l/dev/elhub/d/2026-10/20261107T060000Z__d_2026-10_unzipped")  # its unpacked ZIP folder
     assert not pg.is_month_file("/tmp/l/dev/elhub/d/snapshot/20261107T060000Z__d.zip")  # a full file
     assert not pg.is_month_file("/tmp/l/dev/met/d/manual/20261107T060000Z__x.csv")  # a manual file
+
+
+def test_read_elhub_json_gives_one_row_per_hour(tmp_path, monkeypatch):  # Elhub JSON -> flat rows (needs local Spark)
+    from pyspark.sql import SparkSession                        # local Spark, no database needed
+    module = importlib.import_module("bronze_to_postgres")      # the module as it is
+    monkeypatch.setattr(module, "spark", SparkSession.builder.master("local[1]").getOrCreate())  # test session
+    hour = {"startTime": "2026-11-25T20:00:00+01:00", "endTime": "2026-11-25T21:00:00+01:00",  # one hour as Elhub writes it
+            "consumptionGroup": "industry", "quantityKwh": 10450.371,                      # kWh as a JSON number
+            "lastUpdatedTime": "2026-11-26T16:36:32+01:00", "meteringPointCount": 66}       # update time, meters
+    day = {"meta": {}, "links": {}, "data": [                   # one day file:
+        {"type": "municipality", "id": "*", "attributes": {"municipalityNumber": "*", "name": "*", "nameNo": "*",  # placeholder ...
+                                                           "consumptionPerGroupMunicipalityHour": []}},   # ... without hours
+        {"type": "municipality", "id": "0301", "attributes": {"municipalityNumber": "0301", "name": "Oslo", "nameNo": "Oslo",  # Oslo ...
+                                                              "consumptionPerGroupMunicipalityHour": [hour, dict(hour, startTime="2026-11-25T21:00:00+01:00")]}}]}  # 2 hours
+    empty = {"meta": {}, "links": {}, "data": []}               # a day Elhub has not published yet
+    (tmp_path / "a.json").write_text(json.dumps(day))           # write the day file
+    (tmp_path / "b.json").write_text(json.dumps(empty))         # write the empty file
+    df = module.read_elhub("consumption_per_group_municipality_hour", [str(tmp_path / "a.json")])  # read the day file
+    rows = df.collect()                                         # all rows
+    assert len(rows) == 2 and rows[0]["municipalityNumber"] == "0301"  # one row per hour; the placeholder has no rows
+    assert rows[0]["quantityKwh"] == "10450.371"                # the number kept as text, exactly as written
+    assert module.read_elhub("consumption_per_group_municipality_hour", [str(tmp_path / "b.json")]).count() == 0  # empty day works
+
+
+def test_read_elhub_json_price_areas(tmp_path, monkeypatch):    # Norgespris per price area: same reader, other layout
+    from pyspark.sql import SparkSession                        # local Spark, no database needed
+    module = importlib.import_module("bronze_to_postgres")      # the module as it is
+    monkeypatch.setattr(module, "spark", SparkSession.builder.master("local[1]").getOrCreate())  # test session
+    hour = {"startTime": "2025-05-03T20:00:00+02:00", "endTime": "2025-05-03T21:00:00+02:00", "consumptionGroup": "household",  # one hour ...
+            "estimatedAnnualConsumptionFrom": 0, "estimatedAnnualConsumptionTo": 3000, "quantityKwhNorwayPrice": 0,  # ... band, kWh ...
+            "quantityKwhNotNorwayPrice": 1234.5, "totalQuantityKwh": 1234.5, "meteringPointCountNorwayPrice": 0,  # ... continued
+            "meteringPointCountNotNorwayPrice": 900, "totalMeteringPointCount": 900, "lastUpdatedTime": "2025-06-10T10:00:00+02:00"}  # ... meters
+    month = {"meta": {}, "links": {}, "data": [{"type": "price-areas", "id": "NO1",  # one price area ...
+             "attributes": {"name": "NO1", "eic": "10YNO-1--------2", "country": "NO",  # ... its fields ...
+                            "norgesprisConsumptionPerGroupEacMba": [hour]}}]}  # ... and its hours
+    (tmp_path / "m.json").write_text(json.dumps(month))         # write the month file
+    row = module.read_elhub("norgespris_consumption_per_group_eac_mba", [str(tmp_path / "m.json")]).first()  # read it
+    assert row["name"] == "NO1" and row["eic"] == "10YNO-1--------2"  # the price-area fields
+    assert row["totalQuantityKwh"] == "1234.5" and row["estimatedAnnualConsumptionTo"] == "3000"  # numbers as written

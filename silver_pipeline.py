@@ -227,16 +227,16 @@ def clean_population(bronze):                                   # SSB population
 
 def clean_consumption(bronze, municipalities):                  # hourly Elhub -> daily Silver
     """bronze.consumption_per_group_municipality_hour -> (consumption_daily, rejects, number of duplicates removed)."""
-    df = bronze.select(                                         # pick and type the columns
-        F.col("START_TIME").alias("start_time_text"),           # original text (for the rejects)
-        try_cast("START_TIME", "timestamp").alias("start_time"),              # instant in time (offset understood)
-        F.expr("try_cast(substring(START_TIME, 1, 10) AS DATE)").alias("date"),  # LOCAL date, as written by Elhub
-        F.lpad(F.trim("MUNICIPALITY_NUMBER"), 4, "0").alias("municipality_code"),  # '301' -> '0301', '0' -> '0000'
-        F.col("NAME").alias("name"),                            # Elhub name (only for old codes)
-        F.lower(F.trim("CONSUMPTION_GROUP")).alias("customer_group"),     # Elhub's name; it is the CUSTOMER group
-        try_cast("QUANTITY_KWH", "decimal(18,3)").alias("kwh"),  # kWh as a decimal number
-        try_cast("METERING_POINT_COUNT", "int").alias("metering_points"),  # number of meters
-        try_cast("LAST_UPDATE_TIME", "timestamp").alias("last_update_time"),  # Elhub's update time
+    df = bronze.select(                                         # pick and type the columns (Elhub's JSON names)
+        F.col("startTime").alias("start_time_text"),            # original text (for the rejects)
+        try_cast("startTime", "timestamp").alias("start_time"),               # instant in time (offset understood)
+        F.expr("try_cast(substring(startTime, 1, 10) AS DATE)").alias("date"),  # LOCAL date, as written by Elhub
+        F.lpad(F.trim("municipalityNumber"), 4, "0").alias("municipality_code"),  # '301' -> '0301', '0' -> '0000'
+        F.coalesce(col_or_null(bronze, "nameNo"), F.col("name")).alias("name"),  # Elhub name, Norwegian if given (old codes)
+        F.lower(F.trim("consumptionGroup")).alias("customer_group"),      # Elhub's name; it is the CUSTOMER group
+        try_cast("quantityKwh", "decimal(18,3)").alias("kwh"),  # kWh as a decimal number
+        try_cast("meteringPointCount", "int").alias("metering_points"),  # number of meters
+        try_cast("lastUpdatedTime", "timestamp").alias("last_update_time"),  # Elhub's update time
         F.col("_landing_run_id"))                               # lineage: which landing run
     good, rejects = split_rejects(df, [                         # apply the reject rules
         ("CONS-01", F.col("start_time").isNull() | F.col("date").isNull()),  # no valid time or date
@@ -335,35 +335,44 @@ def temperature_per_municipality(temp_station, stations, municipalities):  # tem
 
 
 def clean_norgespris(bronze):                                   # Norgespris per price area
-    """bronze.norgespris_consumption_per_group_eac_mba -> (norgespris_price_area_daily, rejects)."""
+    """bronze.norgespris_consumption_per_group_eac_mba (hourly, Elhub JSON) -> (norgespris_price_area_daily, rejects)."""
     def kwh(c):                                                 # text -> DECIMAL, '' -> NULL
         return F.expr(f"try_cast(nullif(trim(`{c}`), '') AS DECIMAL(18,3))")  # text -> decimal, empty -> NULL
 
     def count(c):                                               # '10702.0000000000' -> 10702
         return kwh(c).cast("int")                               # decimal -> whole number
 
-    df = bronze.select(                                         # pick and type the columns
-        F.expr("try_cast(substring(START_TIME, 1, 10) AS DATE)").alias("date"),   # local date
-        F.trim("PRICE_AREA").alias("price_area"),               # price area NO1-NO5
-        F.lower(F.trim("CONSUMPTION_GROUP")).alias("consumption_group"),  # household / cabin
-        kwh("ESTIMATED_ANNUAL_CONSUMPTION_FROM").alias("eac_from_kwh"),  # band: from (kWh per year)
-        kwh("ESTIMATED_ANNUAL_CONSUMPTION_TO").alias("eac_to_kwh"),  # band: to (kWh per year)
-        kwh("QUANTITY_KWH_NORWAY_PRICE").alias("kwh_norgespris"),  # kWh with Norgespris
-        kwh("QUANTITY_KWH_NOT_NORWAY_PRICE").alias("kwh_not_norgespris"),  # kWh without Norgespris
-        kwh("NORGESPRIS_CONSUMPTION").alias("kwh_total"),       # kWh in total
-        count("METERING_POINT_COUNT_NORWAY_PRICE").alias("metering_points_norgespris"),  # meters with Norgespris
-        count("METERING_POINT_COUNT_NOT_NORWAY_PRICE").alias("metering_points_not_norgespris"),  # meters without Norgespris
-        count("METERING_POINT_COUNT").alias("metering_points_total"),  # meters in total
-        try_cast("LAST_UPDATE_TIME", "timestamp").alias("last_update_time"),  # Elhub's update time
+    df = bronze.select(                                         # pick and type the columns (Elhub's JSON names)
+        try_cast("startTime", "timestamp").alias("start_time"),  # the hour (offset understood)
+        F.expr("try_cast(substring(startTime, 1, 10) AS DATE)").alias("date"),   # local date
+        F.trim("name").alias("price_area"),                     # price area NO1-NO5
+        F.lower(F.trim("consumptionGroup")).alias("consumption_group"),  # household / cabin
+        kwh("estimatedAnnualConsumptionFrom").alias("eac_from_kwh"),  # band: from (kWh per year)
+        kwh("estimatedAnnualConsumptionTo").alias("eac_to_kwh"),  # band: to (kWh per year)
+        kwh("quantityKwhNorwayPrice").alias("kwh_norgespris"),  # kWh with Norgespris
+        kwh("quantityKwhNotNorwayPrice").alias("kwh_not_norgespris"),  # kWh without Norgespris
+        kwh("totalQuantityKwh").alias("kwh_total"),             # kWh in total
+        count("meteringPointCountNorwayPrice").alias("metering_points_norgespris"),  # meters with Norgespris
+        count("meteringPointCountNotNorwayPrice").alias("metering_points_not_norgespris"),  # meters without Norgespris
+        count("totalMeteringPointCount").alias("metering_points_total"),  # meters in total
+        try_cast("lastUpdatedTime", "timestamp").alias("last_update_time"),  # Elhub's update time
         "_landing_run_id")                                      # lineage
     good, rejects = split_rejects(df, [                         # apply the reject rules
-        ("NP-01", F.col("date").isNull()),                      # no valid date
+        ("NP-01", F.col("date").isNull() | F.col("start_time").isNull()),  # no valid hour / date
         ("NP-02", F.col("price_area").isNull() | (F.col("price_area") == "")),  # no price area
         ("NP-03", (F.col("kwh_norgespris") < 0) | (F.col("kwh_not_norgespris") < 0) | (F.col("kwh_total") < 0)),  # negative kWh
     ], "norgespris_price_area_daily")                           # dataset name for the rejects
-    good = newest_per_key(good, KEYS["norgespris_price_area_daily"],  # one row per key ...
-                          [F.desc_nulls_last("last_update_time"), F.desc("_landing_run_id")])  # ... the newest update wins
-    return conform(good, "norgespris_price_area_daily"), rejects  # exact columns, and the rejects
+    band = ["price_area", "consumption_group", "eac_from_kwh", "eac_to_kwh"]  # one series = area x group x band
+    hourly = newest_per_key(good, ["start_time"] + band,        # one row per hour and series ...
+                            [F.desc_nulls_last("last_update_time"), F.desc("_landing_run_id")])  # ... the newest update wins
+    daily = (hourly.groupBy("date", *band)                      # the JSON is hourly -> sum the hours to the local day
+                   .agg(F.sum("kwh_norgespris").alias("kwh_norgespris"),          # kWh with Norgespris that day
+                        F.sum("kwh_not_norgespris").alias("kwh_not_norgespris"),  # kWh without Norgespris that day
+                        F.sum("kwh_total").alias("kwh_total"),                    # kWh in total that day
+                        F.max("metering_points_norgespris").alias("metering_points_norgespris"),  # meters: highest hour
+                        F.max("metering_points_not_norgespris").alias("metering_points_not_norgespris"),  # (as for consumption)
+                        F.max("metering_points_total").alias("metering_points_total")))  # meters in total that day
+    return conform(daily, "norgespris_price_area_daily"), rejects  # exact columns, and the rejects
 
 
 GROUP_NAMES = {"cabins and holiday properties": "cabin"}         # Elhub's long names -> the short names of the price-area file
@@ -538,7 +547,7 @@ def run_silver():                                               # the whole Silv
     metric("population_yearly", "rejected_rows", rej.count())   # rows rejected
 
     # --- 4.2 consumption --------------------------------------------------------------------------
-    cons_in = read_bronze("consumption_per_group_municipality_hour", split_on="START_TIME")  # read the hourly table, one partition per month
+    cons_in = read_bronze("consumption_per_group_municipality_hour", split_on="startTime")  # read the hourly table, one partition per month
     cons_in = cons_in.persist(StorageLevel.MEMORY_AND_DISK)     # read PostgreSQL once, use it several times
     consumption, rej, hourly = clean_consumption(cons_in, municipality)  # clean and sum to days
     consumption = in_period(consumption, first_day, last_day)   # only the days of the period
@@ -595,7 +604,7 @@ def run_silver():                                               # the whole Silv
 
     # --- 4.4 Norgespris (optional) -----------------------------------------------------------------
     if "norgespris_consumption_per_group_eac_mba" in available:  # optional dataset present?
-        np_in = read_bronze("norgespris_consumption_per_group_eac_mba")  # read it
+        np_in = read_bronze("norgespris_consumption_per_group_eac_mba", split_on="startTime")  # read it, one partition per month
         norgespris, rej = clean_norgespris(np_in)               # clean it
         norgespris = in_period(norgespris, first_day, last_day)  # only days of the period
         rejects.append(rej)                                     # collect its rejects

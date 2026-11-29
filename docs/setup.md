@@ -138,7 +138,7 @@ source ~/spark-env/bin/activate
 ruff check --select E9,F63,F7,F82 .                    # lint: no syntax errors / undefined names
 pytest -q tests/                                       # 55 passed (local Spark, no database or internet)
 python run_pipeline.py --help                          # stages: bronze, postgres, silver, gold, all
-python run_pipeline.py all                             # first full run in dev (downloads ~3 years: allow 15-30 min)
+python run_pipeline.py all                             # first run in dev: one Elhub request per day of the period
 ```
 
 Then look at the result:

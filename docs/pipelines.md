@@ -56,7 +56,7 @@ and show the results.
 
 | Stage | Reads | Writes | Re-run behaviour | Fails when | Typical time (full period) |
 |---|---|---|---|---|---|
-| **bronze** (`bronze_pipeline.run_bronze`) | Elhub, SSB, Frost APIs; `_manual/` folder | files in `/tmp/norgespris-landing/<env>/`, `_manifest.csv` | files with a known checksum are skipped; the newest 2 Frost months are fetched again; **delta:** only the newest month of the time series (below) | a **required** source cannot be downloaded (optional ones only warn) | 5–20 min (first run), minutes after |
+| **bronze** (`bronze_pipeline.run_bronze`) | Elhub (JSON, one file per day / month), SSB, Frost APIs; `_manual/` folder | files in `/tmp/norgespris-landing/<env>/`, `_manifest.csv` | files with a known checksum are skipped; the newest 2 Frost months are fetched again; **delta:** only new days / the newest month of the time series (below) | a **required** source cannot be downloaded (optional ones only warn) | 5–20 min (first run), minutes after |
 | **postgres** (`bronze_to_postgres.run_bronze_to_postgres`) | newest landing files + manifest | `bronze.<dataset>`, `bronze.manifest`, `bronze._load_log`, `bronze._load_files` | a table is only reloaded when its landing files changed (fingerprint); **delta:** new month files are appended (`bronze._load_files`) | a required dataset cannot be loaded; password missing | 2–10 min |
 | **silver** (`silver_pipeline.run_silver`) | `bronze.*` | `silver.*`, `silver.rejects` (replaced), `silver.quality_metrics` (appended) | full rebuild | required Bronze table missing; **duplicate keys > 0** | ≈ 10 min |
 | **gold** (`gold_pipeline.run_gold`) | `silver.*` | `gold_stage.*` → `gold.*` (+ `gold_previous.*`), `gold.publish_log`, `gold.check_results`, `_gold_summary.md` | full rebuild; published only if all error checks pass | required Silver table missing; an **error check** fails; publishing fails | ≈ 1.5 min |
@@ -69,14 +69,26 @@ and show the results.
 
 | | `delta` (default) | `full` |
 |---|---|---|
-| First run (nothing in landing for a dataset) | full files | full files |
-| Later runs – Elhub consumption, Norgespris counts | only the **newest complete month**: Elhub's month file on data.elhub.no (`…-all-en-2026-10-00.csv`) | the whole file again (~3 years for consumption) |
+| First run (nothing in landing for a dataset) | everything: full files; Elhub consumption **every day** of the period | everything |
+| Later runs – Elhub consumption (API, JSON, one request per **day**, all groups) | only new days + the **7 newest days again** (Elhub corrects recent days) | every day of the period again |
+| Later runs – Norgespris counts | only the **newest complete month**: Elhub's month file on data.elhub.no (`…-all-en-2026-10-00.csv`) | the whole file again |
 | Later runs – Frost observations | only the newest month(s) | every month of the period that is missing + the 2 newest |
-| SSB population, Norgespris per price area, Frost station lists | full file (small; unchanged → skipped by checksum) | full file |
-| `postgres` stage, time-series tables | new month files are **appended** (`bronze._load_files` records what is in each table) | table replaced when its files changed |
+| Later runs – Norgespris per price area (API, JSON, one request per **month**, household + cabin) | only new months + the **2 newest months again** | every month again |
+| SSB population, Frost station lists | full file (small; unchanged → skipped by checksum) | full file |
+| `postgres` stage, time-series tables | new day/month files are **appended** (`bronze._load_files` records what is in each table) | table replaced when its files changed |
 | Silver, Gold | full rebuild from Bronze (unchanged) | full rebuild |
 
-**Which months a delta run loads** – a *high-water mark* read from the manifest: the newest month already in landing (a month file
+**Elhub consumption, one request per day (all consumption groups):** `https://api.elhub.no/energy-data/v0/municipalities?dataset=CONSUMPTION_PER_GROUP_MUNICIPALITY_HOUR&startDate=…&endDate=…`.
+`startDate` = midnight, `endDate` = next midnight (Norwegian time, correct `+01:00`/`+02:00`). The API allows **at most one day** per request
+(HTTP 400 *"The time period from startDate to endDate cannot exceed one day"*), so on the 25-hour day in October the window ends at 23:00.
+A 00:00 hour that is also in the next day's file is removed in Silver.
+The newest day asked for is **yesterday** (Elhub publishes a day during the next day). First run in prod (Jan 2024 →) ≈ 1 060 requests; a later run ≈ 7.
+
+**Norgespris per price area, one request per month (household and cabin together):** `https://api.elhub.no/energy-data/v0/price-areas?dataset=NORGESPRIS_CONSUMPTION_PER_GROUP_EAC_MBA&startDate=…&endDate=…`,
+from midnight of the 1st to midnight of the 1st of the next month (never longer than one month). The current month is included (data up to yesterday) and asked
+again on later runs. The answer is **hourly**; Silver sums it to days. First run in prod ≈ 35 requests (one per month, ~8 MB each).
+
+**Which months a delta run loads** (month-based sources) – a *high-water mark* read from the manifest: the newest month already in landing (a month file
 covers its month; a full file covers up to the month before the day it was downloaded). The run loads every month from that month to
 the end of the period, and at least the last `NORGESPRIS_DELTA_MONTHS` (default 1). So the high-water month is loaded once more (Elhub
 and MET correct recent data), and if the pipeline did not run for a while, the missing months are filled in automatically.
@@ -141,7 +153,7 @@ All three workflows run on the **self-hosted runner** (your machine, see [setup.
 
 ```mermaid
 flowchart LR
-    c["Checkout"] --> l["Resolve landing<br/>directory"] --> e["setup_env.sh<br/>Python + Java"] --> lint["Lint<br/>ruff"] --> t["Unit tests<br/>pytest (65)"] --> r["Remove old<br/>_gold_summary.md"] --> run["python run_pipeline.py<br/>all / stage"]
+    c["Checkout"] --> l["Resolve landing<br/>directory"] --> e["setup_env.sh<br/>Python + Java"] --> lint["Lint<br/>ruff"] --> t["Unit tests<br/>pytest (72)"] --> r["Remove old<br/>_gold_summary.md"] --> run["python run_pipeline.py<br/>all / stage"]
     run --> a["Upload artifact<br/>_manifest.csv, _gold_summary.md<br/>(dev and prod workflows)"]
     run --> sum["Run summary<br/>manifest table +<br/>Gold checks"]
 ```

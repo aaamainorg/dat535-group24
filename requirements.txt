@@ -2,7 +2,7 @@
 # Bronze ingestion itself only uses the standard library; these are for
 # Spark (profiling, Silver, Gold), the notebooks and the tests.
 pyspark          # use the same version as Spark on the server (/opt/spark)
-pandas
+pandas<3        # PySpark 4 does not fully support pandas 3 yet (FutureWarning) - stay on 2.x
 pyarrow
 pytest
 jupyter

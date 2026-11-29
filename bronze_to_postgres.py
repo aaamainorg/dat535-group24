@@ -128,6 +128,49 @@ def read_bronze(cfg, files=None):                               # read a CSV dat
     return result                                               # one DataFrame with all files
 
 
+ELHUB_JSON = {                                                  # how Elhub's JSON answers look, per dataset:
+    "consumption_per_group_municipality_hour": {                # one element per MUNICIPALITY
+        "attributes": ["municipalityNumber", "name", "nameNo"],  # its fields
+        "list": "consumptionPerGroupMunicipalityHour",          # the list of hours inside it
+        "fields": ["startTime", "endTime", "consumptionGroup", "quantityKwh", "lastUpdatedTime",  # fields of one hour ...
+                   "meteringPointCount"]},                      # ... continued
+    "norgespris_consumption_per_group_eac_mba": {               # one element per PRICE AREA
+        "attributes": ["name", "eic", "country"],               # its fields (name = 'NO1' ...)
+        "list": "norgesprisConsumptionPerGroupEacMba",          # the list of hours inside it
+        "fields": ["startTime", "endTime", "consumptionGroup", "estimatedAnnualConsumptionFrom",  # fields of one hour ...
+                   "estimatedAnnualConsumptionTo", "quantityKwhNorwayPrice", "quantityKwhNotNorwayPrice",  # ... continued
+                   "totalQuantityKwh", "meteringPointCountNorwayPrice", "meteringPointCountNotNorwayPrice",  # ... continued
+                   "totalMeteringPointCount", "lastUpdatedTime"]},  # ... continued
+}                                                               # end of the JSON layouts
+
+
+def elhub_schema(dataset):                                      # Spark schema for one Elhub JSON layout
+    """Fixed schema with every value as text: works for an empty answer too, and keeps numbers exactly as written."""
+    layout = ELHUB_JSON[dataset]                                # the layout of this dataset
+    hour = ", ".join(f"{f}:string" for f in layout["fields"])   # fields of one hour, all text
+    attrs = ", ".join(f"{a}:string" for a in layout["attributes"])  # fields of the element, all text
+    return (f"data array<struct<id:string, type:string, attributes:struct<{attrs}, "  # data: list of elements ...
+            f"{layout['list']}:array<struct<{hour}>>>>>")       # ... each with its list of hours
+
+
+def read_elhub(dataset, files=None):                            # read the Elhub API files (JSON) from landing
+    """Read the Elhub JSON files with Spark: one row per element (municipality / price area) x hour, values as text."""
+    files = newest_files(dataset) if files is None else files   # all files (or the given ones)
+    files = [f for f in files if f.endswith(".json")]           # only JSON (older CSV exports of the dataset are left out)
+    if not files:                                               # nothing stored
+        print(f"-- {dataset}: no Elhub JSON files in landing yet")  # say why
+        return None                                             # nothing to read
+    layout = ELHUB_JSON[dataset]                                # the layout of this dataset
+    raw = (spark.read.schema(elhub_schema(dataset))             # fixed schema (see elhub_schema)
+           .option("multiLine", True).json(files))              # one JSON document per file
+    elements = raw.select(F.explode("data").alias("e"),         # one row per element ...
+                          F.col("_metadata.file_path").alias("_source_file"))  # ... + which landing file
+    return (elements.select("e.id", "e.type", *[f"e.attributes.{a}" for a in layout["attributes"]],  # element fields ...
+                            F.explode(f"e.attributes.{layout['list']}").alias("h"),  # ... one row per hour
+                            "_source_file")                     # + the file
+                    .select("id", "type", *layout["attributes"], "h.*", "_source_file"))  # flat: Elhub's own names
+
+
 def read_frost(dataset, files=None):                            # read a Frost JSON dataset from landing
     """Read all newest Frost JSON files of a dataset (or only `files`) with Spark and explode 'data' into rows."""
     files = newest_files(dataset) if files is None else files   # all JSON files of the dataset (or the given ones)
@@ -200,9 +243,9 @@ def read_load_log():                                            # what was loade
     return dict(zip(newest.dataset, newest.fingerprint))        # dataset -> fingerprint
 
 
-def has_delta(cfg):                                             # is this dataset loaded month by month in delta mode?
-    """True for the time series that landing stores as monthly files (Elhub with delta_url, Frost observations)."""
-    return bool(cfg.get("delta_url")) or cfg["mode"] == "frost_observations"  # the rest are small full files
+def has_delta(cfg):                                             # is this dataset appended file by file in delta mode?
+    """True for the time series that landing stores as day/month files (Elhub API, Elhub delta_url, Frost observations)."""
+    return bool(cfg.get("delta_url")) or cfg["mode"] in ("elhub_api", "frost_observations")  # the rest: small full files
 
 
 def files_since_full_load(log):                                 # which landing files are in each bronze table now
@@ -259,9 +302,18 @@ def load_dataset(cfg, last_fingerprints, loaded_files=None):    # load one datas
         return result                                           # skip: no need to reload
 
     def read(files):                                            # CSV or JSON reader from section 4
-        return read_bronze(cfg, files) if cfg["sep"] is not None else read_frost(dataset, files)  # only these files
+        if cfg["sep"] is not None:                              # CSV
+            return read_bronze(cfg, files)                      # CSV reader
+        if cfg["mode"] == "elhub_api":                          # Elhub API files (JSON)
+            return read_elhub(dataset, files)                   # Elhub JSON reader
+        return read_frost(dataset, files)                       # Frost JSON reader
 
     files = newest_files(dataset)                               # every newest landing file of the dataset
+    if cfg.get("ext") == "json":                                # a JSON dataset ...
+        files = [f for f in files if f.endswith(".json")]       # ... only its JSON files (not an older CSV export)
+    if not files:                                               # nothing of the right format in landing
+        result["status"] = "no_landing_files"                   # nothing to load
+        return result                                           # skip this dataset
     done = (loaded_files or {}).get(dataset)                    # files already in the table (None = not known)
     if LOAD_MODE == "delta" and has_delta(cfg) and done:        # delta: try to append only the new files
         new = [f for f in files if f not in done]               # e.g. the file of last month

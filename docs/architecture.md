@@ -59,7 +59,7 @@ flowchart LR
 
     users["Group, examiner, analysts<br/>notebook 03 dashboard, SQL / BI"]
 
-    elhub -- "HTTPS CSV / ZIP / gzip" --> py
+    elhub -- "HTTPS JSON / CSV / gzip" --> py
     ssb -- "HTTPS CSV" --> py
     met -- "HTTPS JSON" --> py
     sek -. "manual CSV" .-> landing
@@ -105,9 +105,9 @@ Which Silver table feeds which Gold table is shown in [data-model.md §6](data-m
 ```mermaid
 flowchart LR
     subgraph SRC["Sources"]
-        s1["Elhub API · CONSUMPTION_PER_GROUP_<br/>MUNICIPALITY_HOUR<br/>ZIP with CSV, ~3 years"]
+        s1["Elhub API · CONSUMPTION_PER_GROUP_<br/>MUNICIPALITY_HOUR<br/>JSON, one file per day<br/>(all groups)"]
         s2["data.elhub.no · Norgespris meters<br/>per municipality · CSV (gzip)"]
-        s3["Elhub API · NORGESPRIS_CONSUMPTION_<br/>PER_GROUP_EAC_MBA · CSV"]
+        s3["Elhub API · NORGESPRIS_CONSUMPTION_<br/>PER_GROUP_EAC_MBA · JSON,<br/>one file per month (both groups)"]
         s4["SSB 07459 · population · CSV"]
         s5["Frost · sources (stations) · JSON"]
         s6["Frost · availableTimeSeries · JSON"]
@@ -162,9 +162,10 @@ flowchart LR
 **What happens along the way (short):**
 1. **Landing** – files are stored as delivered (a ZIP is kept and also unpacked next to it; gzip *transfer* compression from data.elhub.no
    is undone on download), registered in `_manifest.csv` with SHA-256, size and header; a file with a known checksum is skipped. **Delta load** (default): after
-   the first full load only the newest complete month of the time series is downloaded (Elhub month files, Frost months).
+   the first run only new data is downloaded: new Elhub days (one JSON request per day with all consumption groups, the 7 newest days again),
+   the newest month of the other time series. Elhub's JSON is split into one Bronze row per municipality × hour (values as text).
 2. **Bronze** – the newest version of every file is loaded into one PostgreSQL table per dataset, **all columns as text**, plus
-   `_source_file`, `_landing_run_id`, `_loaded_at`. A table is only reloaded when its landing files changed; in delta mode new month files are **appended**.
+   `_source_file`, `_landing_run_id`, `_loaded_at`. A table is only reloaded when its landing files changed; in delta mode new day/month files are **appended**.
 3. **Silver** – types (`try_cast`), local dates, newest version per key, rejects with a rule id, hourly → **daily**, old municipality codes
    matched to today's, temperature per municipality (own stations or county average), county name + price area, and the
    **distribution key** that splits *private* consumption into *household* and *cabin*.
@@ -211,7 +212,7 @@ Both environments run the **same code**; only these settings differ. See [pipeli
 |---|---|---|---|
 | D1 | Raw files land in `/tmp/norgespris-landing`, Bronze is a **PostgreSQL schema** | Bronze must be queryable; raw files are short-lived input that can be downloaded again | Parquet files as Bronze (harder to inspect, no SQL for the group) |
 | D2 | Bronze keeps **every column as text** | Bronze must not change data; a bad value never stops the load; typing happens in Silver with `try_cast` | typed Bronze (one bad value would fail the load) |
-| D3 | **Delta load**: first run = Elhub's whole ~3-year API export, later runs = only the newest month from Elhub's month file on data.elhub.no (`…-all-en-YYYY-MM-00.csv`); time-series tables in Bronze are **appended** | the API `.csv` export accepts no date filter (HTTP 400), but Elhub publishes the same dataset per month; one month instead of three years per run | full export every run (`NORGESPRIS_LOAD_MODE=full` still possible); monthly JSON API calls (other format, much slower) |
+| D3 | Elhub consumption from the **Energy Data API as JSON, one request per day** with all consumption groups (the API allows at most one day per request), and Norgespris per price area the same way **per month** (household and cabin together; only 5 price areas, so a month fits in one answer); **delta load**: only new days + the 7 newest days again; time-series tables in Bronze are **appended** | the API `.csv` export accepts no date filter (HTTP 400); the JSON API does (`startDate`/`endDate`, at most one day for the hourly consumption). A day is the unit of the analysis and of the delta; a failed request costs one day | the ~3-year CSV export every run (slow, hundreds of MB); Elhub's month files (only monthly, later) |
 | D4 | Silver at **daily grain** | the question is per day; 28 M hourly rows → ~1.1 M daily rows makes every later step faster | hourly Silver (hourly detail stays in Bronze) |
 | D5 | Dates are **Norwegian local dates** (Elhub as written; Frost converted from UTC to `Europe/Oslo`) | a "day" means a Norwegian day for consumption and temperature alike | UTC days (would shift consumption by 1–2 hours) |
 | D6 | **Rejects table** with rule id instead of dropping rows silently | every removed record can be explained and counted | filtering without a trace |
@@ -230,7 +231,7 @@ Both environments run the **same code**; only these settings differ. See [pipeli
 | Load log, lineage columns | Bronze | [data-quality.md §2](data-quality.md#2-landing-and-bronze) |
 | Reject rules (`CONS-01`, `SSB-01`, …), quality metrics per run, unique keys | Silver | [data-quality.md §3](data-quality.md#3-silver) |
 | Checks G-01 … G-12 against Silver, publish gate, publish log | Gold | [data-quality.md §4](data-quality.md#4-gold) |
-| Unit tests (65) + lint before every pipeline run | CI | [pipelines.md](pipelines.md) |
+| Unit tests (72) + lint before every pipeline run | CI | [pipelines.md](pipelines.md) |
 | A stage that fails stops the run (Gold is never built from a failed Silver) | `run_pipeline.py` | [pipelines.md](pipelines.md) |
 
 ## 10. Performance and capacity

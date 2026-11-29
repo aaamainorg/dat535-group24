@@ -55,7 +55,7 @@ The first rule that fails is the one recorded.
 
 | Rule | Dataset | A record is rejected when … |
 |---|---|---|
-| `CONS-01` | consumption | `START_TIME` is not a valid time / date |
+| `CONS-01` | consumption | `startTime` is not a valid time / date |
 | `CONS-02` | consumption | kWh is missing or not a number |
 | `CONS-03` | consumption | kWh is negative |
 | `CONS-04` | consumption | municipality number is missing |
@@ -65,7 +65,7 @@ The first rule that fails is the one recorded.
 | `ST-01` | weather stations | station id is missing |
 | `TEMP-01` | temperature | date is missing |
 | `TEMP-02` | temperature | value is missing or outside −60 … 45 °C |
-| `NP-01` | Norgespris per price area | date is missing |
+| `NP-01` | Norgespris per price area | hour / date is missing |
 | `NP-02` | Norgespris per price area | price area is missing |
 | `NP-03` | Norgespris per price area | a kWh value is negative |
 | `NPC-01` | Norgespris meters per municipality | date is missing |
@@ -125,7 +125,7 @@ run turns red. *Warnings* are logged but do not block.
 
 ## 5. Tests in CI
 
-`pytest -q tests/` (65 tests, local Spark, no database or internet needed) runs **before** every pipeline run in all workflows, after a
+`pytest -q tests/` (72 tests, local Spark, no database or internet needed) runs **before** every pipeline run in all workflows, after a
 `ruff` lint step (syntax errors, undefined names).
 
 | File | Covers |
