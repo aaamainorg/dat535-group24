@@ -24,7 +24,7 @@ on:
     #- cron: "0 6 * * 1"     # every Monday at 06:00 UTC
     #- cron: "0 6 7 * *"     # monthly, the 7th at 06:00 UTC (Elhub publishes last month's file on the 6th)
     - cron: "0 6 * * *"      # active: every day at 06:00 UTC
-
+      timezone: "Europe/Oslo"
 concurrency:
   group: norgespris-prod
   cancel-in-progress: false
