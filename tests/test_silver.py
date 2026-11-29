@@ -57,8 +57,8 @@ def test_population_unpivot_codes_and_rejects(spark):           # SSB: wide -> l
     assert names == {"3101": ("Halden", "31"), "0301": ("Oslo", "03")}  # names after the code
 
 
-CONS_COLS = ["START_TIME", "MUNICIPALITY_NUMBER", "NAME", "CONSUMPTION_GROUP", "QUANTITY_KWH",  # Bronze columns of the consumption file ...
-             "METERING_POINT_COUNT", "LAST_UPDATE_TIME"]        # ... continued
+CONS_COLS = ["startTime", "municipalityNumber", "name", "consumptionGroup", "quantityKwh",  # Bronze columns from Elhub's JSON ...
+             "meteringPointCount", "lastUpdatedTime"]           # ... continued (nameNo missing -> name is used)
 
 
 def test_consumption_rejects_dedup_and_local_date(spark, municipalities):  # rejects, newest version, local date
@@ -142,20 +142,26 @@ def test_county_average_used_when_municipality_has_no_station(spark):  # county 
     assert got == {"3301": (8.0, "stations"), "3303": (8.0, "county_average")}  # 3303 gets the county average
 
 
-def test_norgespris_types_and_dedup(spark):                     # Norgespris price-area cleaning
-    cols = ["START_TIME", "PRICE_AREA", "CONSUMPTION_GROUP", "ESTIMATED_ANNUAL_CONSUMPTION_FROM",  # Bronze columns ...
-            "ESTIMATED_ANNUAL_CONSUMPTION_TO", "QUANTITY_KWH_NORWAY_PRICE", "QUANTITY_KWH_NOT_NORWAY_PRICE",  # ... continued
-            "NORGESPRIS_CONSUMPTION", "METERING_POINT_COUNT_NORWAY_PRICE", "METERING_POINT_COUNT_NOT_NORWAY_PRICE",  # ... continued
-            "METERING_POINT_COUNT", "LAST_UPDATE_TIME"]         # ... continued
-    base = ["2026-02-24T00:00:00.000+01:00", "NO1", "cabin", "0E-10", "3000.0000000000", "68512.566", "40212.309",  # one real row from Elhub ...
-            "108724.875", "10702.0000000000", "14205.0000000000", "24907.0000000000"]  # ... continued
-    rows = [tuple(base + ["2026-10-16T23:43:43.913+02:00", "r1"]),  # the row
-            tuple(base[:5] + ["1.0", "1.0", "2.0"] + base[8:] + ["2026-10-17T00:00:00.000+02:00", "r1"]),  # newer
-            tuple([base[0], ""] + base[2:] + ["2026-10-16T23:43:43.913+02:00", "r1"])]                    # NP-02
+def test_norgespris_hours_to_days_and_dedup(spark):            # Norgespris price-area cleaning (hourly JSON -> daily)
+    cols = ["startTime", "name", "consumptionGroup", "estimatedAnnualConsumptionFrom", "estimatedAnnualConsumptionTo",  # Bronze ...
+            "quantityKwhNorwayPrice", "quantityKwhNotNorwayPrice", "totalQuantityKwh", "meteringPointCountNorwayPrice",  # ... columns ...
+            "meteringPointCountNotNorwayPrice", "totalMeteringPointCount", "lastUpdatedTime"]  # ... from Elhub's JSON
+    old, new = "2025-06-10T10:00:00+02:00", "2025-06-11T10:00:00+02:00"  # two update times
+
+    def hour(t, kwh, upd=old, area="NO1"):                      # one hourly row
+        return (t, area, "household", "0", "3000", "1.0", str(kwh - 1), str(kwh), "100", "900", "1000", upd, "r1")  # all text
+
+    rows = [hour("2025-05-03T00:00:00+02:00", 10.0),            # 00:00 on 3 May
+            hour("2025-05-03T01:00:00+02:00", 5.0),             # 01:00 (old version) ...
+            hour("2025-05-03T01:00:00+02:00", 7.0, upd=new),    # ... and a newer version of the same hour -> wins
+            hour("2025-05-03T23:00:00+02:00", 3.0),             # 23:00, same local day
+            hour("2025-05-04T00:00:00+02:00", 1.0),             # next day
+            hour("2025-05-03T02:00:00+02:00", 1.0, area="")]    # NP-02: no price area
     df, rejects = sp.clean_norgespris(bronze_df(spark, cols, rows))  # clean them
-    row = df.first()                                            # the one result row
-    assert df.count() == 1 and float(row.kwh_total) == 2.0           # the newer version won
-    assert row.metering_points_total == 24907 and float(row.eac_from_kwh) == 0.0  # decimal text -> numbers
+    got = {r.date.isoformat(): float(r.kwh_total) for r in df.collect()}  # date -> kWh in total
+    assert got == {"2025-05-03": 20.0, "2025-05-04": 1.0}       # 10 + 7 (newer) + 3; the next day alone
+    row = [r for r in df.collect() if r.date.isoformat() == "2025-05-03"][0]  # the 3 May row
+    assert row.metering_points_total == 1000 and float(row.eac_to_kwh) == 3000.0  # meters per day, band as numbers
     assert [r.rule_id for r in rejects.collect()] == ["NP-02"]  # the one reject
 
 

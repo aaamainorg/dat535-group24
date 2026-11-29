@@ -5,7 +5,8 @@ Tiny fake files in a temporary folder - no internet, no Spark and no real
 Frost credentials needed. They check the promises from section 3 of the
 project definition: files are stored unchanged, metadata is written,
 duplicates are skipped, schema changes are flagged, failures are visible -
-plus the Frost-specific logic (login, station groups, 404 = no data).
+plus the Frost-specific logic (login, station groups, 404 = no data) and the
+delta load (only the newest month, fallback to the full file).
 """
 
 import gzip                                                     # compress test data like data.elhub.no
@@ -16,7 +17,7 @@ import sys                                                      # change the imp
 import time                                                     # different ZIP timestamps
 import urllib.error                                             # the HTTPError class
 import zipfile                                                  # build test ZIP files
-from datetime import date                                       # fixed dates for month tests
+from datetime import date, datetime, timedelta                  # fixed dates for month tests, window lengths
 
 import pytest                                                   # test framework
 
@@ -192,6 +193,7 @@ def write_timeseries(state, ids):                               # helper: fake s
 
 
 def test_frost_requests_groups_months_and_skips(landing, monkeypatch):  # request list: months x groups, skips
+    monkeypatch.setattr(bp, "LOAD_MODE", "full")                # full mode: the whole period (delta is tested below)
     monkeypatch.setattr(bp, "ENV", "dev")                       # dev environment
     monkeypatch.setenv("NORGESPRIS_DEV_START_MONTH", "2025-08")             # period from .env / environment
     monkeypatch.setenv("NORGESPRIS_DEV_END_MONTH", "2025-10")   # to October
@@ -217,6 +219,7 @@ def test_frost_requests_groups_months_and_skips(landing, monkeypatch):  # reques
 
 
 def test_frost_station_membership_changes_request_identity(landing, monkeypatch):  # new station -> new file names
+    monkeypatch.setattr(bp, "LOAD_MODE", "full")                # full mode: the whole period
     monkeypatch.setattr(bp, "ENV", "dev")                       # dev environment
     monkeypatch.setenv("NORGESPRIS_DEV_START_MONTH", "2025-08")  # one month
     monkeypatch.setenv("NORGESPRIS_DEV_END_MONTH", "2025-08")   # one month
@@ -276,3 +279,213 @@ def test_month_helpers():                                       # month helper f
     assert bp.month_list("2025-11", "2026-02") == ["2025-11", "2025-12", "2026-01", "2026-02"]  # months over a year change
     assert bp.next_month("2025-12") == "2026-01"                # December -> January
     assert bp.last_complete_month(date(2026, 1, 15)) == "2025-12"  # January -> December last year
+
+
+# --- delta load (NORGESPRIS_LOAD_MODE=delta) -----------------------------------------------
+
+ELHUB_DELTA = {"source": "elhub", "dataset": "test_cons", "mode": "snapshot", "sep": ";", "required": True,  # a source ...
+               "url": "https://api.example/full.csv",           # ... with a full file ...
+               "delta_url": "https://files.example/test_cons-all-en-{month}-00.csv"}  # ... and one file per month
+
+
+def delta_period(monkeypatch, start="2026-09", end="2026-10", months=1):  # helper: fixed period, delta mode
+    monkeypatch.setattr(bp, "ENV", "dev")                       # dev environment
+    monkeypatch.setenv("NORGESPRIS_DEV_START_MONTH", start)     # first month of the period
+    monkeypatch.setenv("NORGESPRIS_DEV_END_MONTH", end)         # last month (fixed, so the test does not depend on today)
+    monkeypatch.setattr(bp, "LOAD_MODE", "delta")               # delta mode
+    monkeypatch.setattr(bp, "DELTA_MONTHS", months)             # how many newest months at least
+
+
+def row(period, ingested="2026-11-08T10:00:00+00:00", status="ingested", dataset="test_cons"):  # helper: one manifest row
+    return {"dataset": dataset, "period": period, "status": status, "ingested_at_utc": ingested}  # the fields delta_months uses
+
+
+def test_delta_url_fills_the_month():                           # month in the data.elhub.no file name
+    count = next(c for c in bp.SOURCES if c["dataset"] == "norgespris_count_per_municipality_consumption_group")  # real entry
+    assert bp.delta_url(count, "2026-10").endswith("group-all-en-2026-10-00.csv")  # day 00 = the whole month
+
+
+def test_delta_months_high_water_mark(monkeypatch):             # which months a delta run loads
+    delta_period(monkeypatch, start="2026-01", end="2026-10")   # period Jan-Oct 2026
+    state = {"manifest": []}                                    # nothing in landing yet
+    assert bp.delta_months(state, "test_cons") is None          # -> full load first
+
+    state["manifest"] = [row("snapshot", "2026-11-08T10:00:00+00:00")]  # full file from 8 Nov (complete up to Oct)
+    assert bp.delta_months(state, "test_cons") == ["2026-10"]   # only last month
+
+    state["manifest"] = [row("snapshot", "2026-08-20T10:00:00+00:00")]  # full file from August (complete up to July)
+    assert bp.delta_months(state, "test_cons") == ["2026-07", "2026-08", "2026-09", "2026-10"]  # the gap is filled
+
+    state["manifest"] = [row("2026-10"), row("2026-03", status="failed: HTTP 500"), row("2026-01", dataset="other")]  # month file + noise
+    assert bp.delta_months(state, "test_cons") == ["2026-10"]   # failed rows and other datasets do not count
+    monkeypatch.setattr(bp, "DELTA_MONTHS", 2)                  # always the 2 newest months
+    assert bp.delta_months(state, "test_cons") == ["2026-09", "2026-10"]  # two months
+
+
+def fake_source(calls, month_header="A;B"):                     # helper: fake download for the full and the month file
+    def download(url, target, headers=None, attempts=3):        # same signature as bp.download
+        calls.append(url)                                       # remember what was asked for
+        if url.endswith("-00.csv"):                             # a month file
+            text = f"{month_header}\r\n10;20\r\n"            # one row (header can be changed by the test)
+        else:                                                   # the full file
+            text = "A;B\r\n1;2\r\n3;4\r\n"                  # two rows
+        with open(target, "w", encoding="utf-8") as f:          # write the fake answer
+            f.write(text)                                       # as the downloaded file
+    return download                                             # the fake function
+
+
+def test_delta_run_loads_full_first_then_only_last_month(landing, monkeypatch):  # first run full, then delta
+    delta_period(monkeypatch)                                   # period Sep-Oct 2026, delta mode
+    monkeypatch.setattr(bp, "SOURCES", [ELHUB_DELTA])           # only the test source
+    calls = []                                                  # URLs asked for
+    monkeypatch.setattr(bp, "download", fake_source(calls))     # fake internet
+
+    assert bp.run_bronze()["status"] == "success"               # first run
+    assert calls == ["https://api.example/full.csv"]            # nothing in landing -> the full file
+
+    calls.clear()                                               # second run
+    assert bp.run_bronze()["status"] == "success"               # runs fine
+    assert calls == ["https://files.example/test_cons-all-en-2026-10-00.csv"]  # only the newest month of the period
+    month = [r for r in bp.read_manifest() if r["period"] == "2026-10"]  # its manifest row
+    assert month[0]["status"] == "ingested" and month[0]["original_filename"] == "test_cons_2026-10.csv"  # stored as its own file
+    assert month[0]["schema_status"] == "ok"                    # same columns as the full file
+
+
+def test_delta_falls_back_to_full_file_when_month_file_is_missing(landing, monkeypatch):  # 404 -> full file
+    delta_period(monkeypatch)                                   # delta mode
+    monkeypatch.setattr(bp, "SOURCES", [ELHUB_DELTA])           # only the test source
+    calls = []                                                  # URLs asked for
+    monkeypatch.setattr(bp, "download", fake_source(calls))     # fake internet
+    bp.run_bronze()                                             # first run: full file
+
+    def month_missing(url, target, headers=None, attempts=3):   # the month file does not exist ...
+        calls.append(url)                                       # remember the request
+        if url.endswith("-00.csv"):                             # month file
+            raise http_error(404)                               # ... 404
+        fake_source([])(url, target)                            # full file as before
+    monkeypatch.setattr(bp, "download", month_missing)          # use it
+    calls.clear()                                               # second run
+    result = bp.run_bronze()                                    # delta run
+    assert result["status"] == "success" and result["warning"] == 1  # a warning, not a failure
+    assert calls[-1] == "https://api.example/full.csv"          # the full file was downloaded instead
+    assert bp.read_manifest()[-1]["status"] == "skipped_duplicate"  # same full file as before -> not stored twice
+
+
+def test_delta_month_file_with_other_columns_is_not_used(landing, monkeypatch):  # other header -> full file
+    delta_period(monkeypatch)                                   # delta mode
+    monkeypatch.setattr(bp, "SOURCES", [ELHUB_DELTA])           # only the test source
+    calls = []                                                  # URLs asked for
+    monkeypatch.setattr(bp, "download", fake_source(calls, month_header="X;Y;Z"))  # month file has other columns
+    bp.run_bronze()                                             # first run: full file
+    result = bp.run_bronze()                                    # delta run
+    assert result["warning"] == 1                               # month file rejected
+    assert not [r for r in bp.read_manifest() if r["period"] == "2026-10" and r["status"] == "ingested"]  # never stored
+    assert calls[-1] == "https://api.example/full.csv"          # full file instead
+
+
+def test_frost_delta_requests_only_newest_months(landing, monkeypatch):  # Frost in delta mode
+    delta_period(monkeypatch, start="2025-06", end="2025-10")   # five months, delta mode
+    monkeypatch.setattr(bp, "frost_station_ids", lambda state: ["SN1"])  # one station -> one group
+    state = {"manifest": [row("2025-09", dataset="frost_observations") | {"original_filename": "x.json"}]}  # Sep already there
+    months = [m for _, m, _ in bp.frost_observation_requests(state, FROST_OBS)]  # months requested
+    assert months == ["2025-09", "2025-10"]                     # from the high-water month, not the whole period
+
+
+def test_wrong_load_mode_is_a_clear_error(landing, monkeypatch):  # typo in .env
+    monkeypatch.setattr(bp, "LOAD_MODE", "detla")               # wrong value
+    with pytest.raises(ValueError, match="NORGESPRIS_LOAD_MODE"):  # clear message ...
+        bp.run_bronze()                                         # ... before anything is downloaded
+
+
+# --- Elhub Energy Data API: one JSON request per day (or month) and consumption group -------
+
+ELHUB_DAILY = next(c for c in bp.SOURCES if c["dataset"] == "consumption_per_group_municipality_hour")  # per day
+ELHUB_MONTHLY = next(c for c in bp.SOURCES if c["dataset"] == "norgespris_consumption_per_group_eac_mba")  # per month
+
+
+def test_elhub_window_day_and_month():                          # dates and offsets
+    assert bp.elhub_window("2026-11-25") == ("2026-11-25T00:00:00+01:00", "2026-11-26T00:00:00+01:00")  # winter day
+    assert bp.elhub_window("2026-07-01") == ("2026-07-01T00:00:00+02:00", "2026-07-02T00:00:00+02:00")  # summer day
+    assert bp.elhub_window("2026-03-29") == ("2026-03-29T00:00:00+01:00", "2026-03-30T00:00:00+02:00")  # 23-hour day
+    assert bp.elhub_window("2026-10-25") == ("2026-10-25T00:00:00+02:00", "2026-10-25T23:00:00+01:00")  # 25-hour day: 24 h max
+    for day in ("2026-11-25", "2026-03-29", "2026-10-25"):      # no day window may be longer than one day (HTTP 400)
+        start, end = (datetime.fromisoformat(t) for t in bp.elhub_window(day))  # as times
+        assert end - start <= timedelta(hours=24)               # at most 24 real hours
+    assert bp.elhub_window("2025-05") == ("2025-05-01T00:00:00+02:00", "2025-06-01T00:00:00+02:00")    # one month
+    assert bp.elhub_window("2026-10") == ("2026-10-01T00:00:00+02:00", "2026-11-01T00:00:00+01:00")    # month with clock change
+
+
+def test_elhub_days_stop_at_yesterday_or_end_month(monkeypatch):  # which days exist
+    delta_period(monkeypatch, start="2026-10", end="")          # no end month
+    days = bp.elhub_days(today=date(2026, 11, 3))               # on 3 November ...
+    assert days[0] == date(2026, 10, 1) and days[-1] == date(2026, 11, 2)  # ... up to yesterday
+    delta_period(monkeypatch, start="2026-10", end="2026-10")   # end month October
+    assert bp.elhub_days(today=date(2026, 11, 3))[-1] == date(2026, 10, 31)  # stops at 31 October
+    assert bp.elhub_periods(ELHUB_MONTHLY, today=date(2026, 11, 3)) == ["2026-10"]  # months: only October
+    delta_period(monkeypatch, start="2026-10", end="")          # no end month again
+    assert bp.elhub_periods(ELHUB_MONTHLY, today=date(2026, 11, 3)) == ["2026-10", "2026-11"]  # + November so far
+
+
+def test_elhub_day_requests_groups_skips_and_refetch(monkeypatch):  # request list per day
+    delta_period(monkeypatch, start="2026-10", end="")          # delta mode, no end month
+    monkeypatch.setattr(bp, "ELHUB_REFETCH_DAYS", 2)            # ask the 2 newest days again
+    state = {"manifest": []}                                    # nothing in landing
+    reqs = bp.elhub_api_requests(state, ELHUB_DAILY, today=date(2026, 10, 6))  # 1-5 October
+    assert len(reqs) == 5                                       # one request per day, all groups in one answer
+    url, month, filename = reqs[0]                              # the first request
+    assert month == "2026-10" and filename == "consumption_per_group_municipality_hour_2026-10-01.json"  # names
+    assert "startDate=2026-10-01T00%3A00%3A00%2B02%3A00" in url and url.endswith("endDate=2026-10-02T00%3A00%3A00%2B02%3A00")  # encoded
+    assert "municipalities?dataset=CONSUMPTION_PER_GROUP" in url and "consumptionGroup" not in url  # JSON API, no group filter
+
+    state["manifest"] = [{"dataset": ELHUB_DAILY["dataset"], "status": "ingested", "original_filename": f}  # all 5 days stored
+                         for _, _, f in reqs]                   # one manifest row per file
+    again = bp.elhub_api_requests(state, ELHUB_DAILY, today=date(2026, 10, 8))  # three days later
+    days = sorted({f.split("_")[-1][:10] for _, _, f in again})  # the days asked for
+    assert days == ["2026-10-04", "2026-10-05", "2026-10-06", "2026-10-07"]  # 2 newest again + the 2 new days
+
+    monkeypatch.setattr(bp, "LOAD_MODE", "full")                # full mode
+    assert len(bp.elhub_api_requests(state, ELHUB_DAILY, today=date(2026, 10, 8))) == 7  # every day again
+
+
+def test_elhub_month_requests_for_norgespris(monkeypatch):      # request list per month
+    delta_period(monkeypatch, start="2025-05", end="")          # delta mode, from May 2025
+    state = {"manifest": []}                                    # nothing in landing
+    reqs = bp.elhub_api_requests(state, ELHUB_MONTHLY, today=date(2025, 8, 15))  # May - August (August so far)
+    assert len(reqs) == 4                                       # one request per month, both groups in one answer
+    url, month, filename = reqs[0]                              # the first request
+    assert filename == "norgespris_consumption_per_group_eac_mba_2025-05.json" and month == "2025-05"  # names
+    assert "price-areas?dataset=NORGESPRIS_CONSUMPTION_PER_GROUP_EAC_MBA" in url and "consumptionGroup" not in url  # API, no filter
+    assert "startDate=2025-05-01T00%3A00%3A00%2B02%3A00" in url and url.endswith("endDate=2025-06-01T00%3A00%3A00%2B02%3A00")  # one month
+
+    state["manifest"] = [{"dataset": ELHUB_MONTHLY["dataset"], "status": "ingested", "original_filename": f}  # all stored
+                         for _, _, f in reqs]                   # one manifest row per file
+    again = bp.elhub_api_requests(state, ELHUB_MONTHLY, today=date(2025, 9, 2))  # in September
+    assert sorted({m for _, m, _ in again}) == ["2025-07", "2025-08", "2025-09"]  # 2 newest months again + September
+
+
+def test_elhub_daily_run_stores_json_per_day(landing, monkeypatch):  # the landing run with the daily source
+    delta_period(monkeypatch, start="2026-10", end="2026-10")   # October, delta mode
+    monkeypatch.setattr(bp, "SOURCES", [ELHUB_DAILY])           # only the Elhub daily source
+    calls = []                                                  # URLs asked for
+    def fake(url, target, headers=None, attempts=3):            # fake Elhub answer
+        calls.append(url)                                       # remember the request
+        with open(target, "w", encoding="utf-8") as f:          # an answer in Elhub's format
+            json.dump({"meta": {}, "links": {"self": url}, "data": []}, f)  # (empty, enough for landing)
+    monkeypatch.setattr(bp, "download", fake)                   # use it
+    result = bp.run_bronze()                                    # run the landing stage
+    assert result["status"] == "success" and len(calls) == 31   # every day of October, one request each
+    rows = bp.read_manifest()                                   # manifest rows
+    assert {r["period"] for r in rows} == {"2026-10"}           # stored in the October folder
+    assert rows[0]["landing_path"].endswith(".json")            # kept as JSON
+
+
+def test_cut_off_json_answer_is_not_stored(landing, monkeypatch):  # an incomplete answer must not reach landing
+    delta_period(monkeypatch, start="2026-10", end="2026-10")   # October, delta mode
+    monkeypatch.setattr(bp, "SOURCES", [ELHUB_DAILY])           # only the Elhub daily source
+    def cut_off(url, target, headers=None, attempts=3):         # an answer that stops in the middle
+        with open(target, "w", encoding="utf-8") as f:          # write it ...
+            f.write('{"meta": {}, "data": [{"type": "municipality", "id": "0301", "attributes": {')  # ... without the end
+    monkeypatch.setattr(bp, "download", cut_off)                # use it
+    result = bp.run_bronze()                                    # run the landing stage
+    assert result["status"] == "failed" and result["ingested"] == 0  # required source -> failed, nothing stored
+    assert all("JSONDecodeError" in r["status"] for r in bp.read_manifest())  # the reason is in the manifest

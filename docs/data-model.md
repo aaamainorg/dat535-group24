@@ -33,12 +33,15 @@ The *why* behind the model is in [architecture.md](architecture.md); quality rul
 ├── _incoming/<run_id>/                            # downloads arrive here; removed once stored
 ├── _manual/<source>/<dataset>/                    # manual exports (e.g. Seklima) are picked up from here
 └── <source>/<dataset>/<period>/<run_id>__<file>   # stored files, never overwritten
-    e.g. elhub/consumption_per_group_municipality_hour/snapshot/20261112T232839993654Z__consumption_per_group_municipality_hour.zip
+    e.g. elhub/consumption_per_group_municipality_hour/2026-11/<run_id>__consumption_per_group_municipality_hour_2026-11-25.json
+         elhub/norgespris_consumption_per_group_eac_mba/2026-10/<run_id>__norgespris_consumption_per_group_eac_mba_2026-10.json
+         elhub/norgespris_count_per_municipality_consumption_group/snapshot/<run_id>__….csv
          + …_unzipped/part-00000-….csv             # a ZIP is also unpacked next to it
          met/frost_observations/2025-10/<run_id>__frost_obs_2025-10_l<layout>_g00.json   # month × group of 100 stations
 ```
 
-`period` = `snapshot` for whole exports, `YYYY-MM` for monthly Frost files, `manual` for files from `_manual/`.
+`period` = `snapshot` for whole exports, `YYYY-MM` for files of one month or of one day in that month (Frost months, Elhub
+consumption **day files** `…_<YYYY-MM-DD>.json`, the Norgespris month file in delta mode), `manual` for files from `_manual/`.
 
 **`_manifest.csv`** (also loaded as `bronze.manifest`):
 
@@ -60,23 +63,31 @@ relations on purpose: it keeps the data as delivered; Silver decides what a vali
 ```mermaid
 erDiagram
     consumption_per_group_municipality_hour {
-        text START_TIME "local time with offset, hourly"
-        text MUNICIPALITY_NUMBER "e.g. 301, 0 = unknown"
-        text NAME
-        text CONSUMPTION_GROUP "private, business, industry"
-        text QUANTITY_KWH
-        text METERING_POINT_COUNT
-        text LAST_UPDATE_TIME
+        text id "municipality id from the JSON"
+        text type "municipality"
+        text municipalityNumber "e.g. 0301, 0000 = unknown"
+        text name
+        text nameNo
+        text startTime "local time with offset, hourly"
+        text endTime
+        text consumptionGroup "private, business, industry"
+        text quantityKwh
+        text lastUpdatedTime
+        text meteringPointCount
     }
     norgespris_consumption_per_group_eac_mba {
-        text START_TIME "daily"
-        text PRICE_AREA "NO1-NO5"
-        text CONSUMPTION_GROUP "household, cabin"
-        text ESTIMATED_ANNUAL_CONSUMPTION_FROM "band"
-        text ESTIMATED_ANNUAL_CONSUMPTION_TO "band"
-        text QUANTITY_KWH_NORWAY_PRICE
-        text QUANTITY_KWH_NOT_NORWAY_PRICE
-        text METERING_POINT_COUNT
+        text id "price area, e.g. NO1"
+        text name "NO1-NO5"
+        text eic
+        text startTime "hourly"
+        text consumptionGroup "household, cabin"
+        text estimatedAnnualConsumptionFrom "band"
+        text estimatedAnnualConsumptionTo "band"
+        text quantityKwhNorwayPrice
+        text quantityKwhNotNorwayPrice
+        text totalQuantityKwh
+        text totalMeteringPointCount
+        text lastUpdatedTime
     }
     norgespris_count_per_municipality_consumption_group {
         text DATE
@@ -113,7 +124,12 @@ erDiagram
 ```
 
 Bookkeeping tables: **`bronze.manifest`** (the landing manifest, replaced each run) and **`bronze._load_log`** (one row per dataset load:
-dataset, table, status, fingerprint of the landing files, rows, `loaded_at` – appended, so the history stays).
+dataset, table, status (`loaded` = table replaced, `appended` = delta), fingerprint of the landing files, rows, `loaded_at` – appended,
+so the history stays) and **`bronze._load_files`** (one row per landing file written to a table: `dataset`, `landing_file`,
+`load_type` = `full` / `delta`, `loaded_at`; the files of the newest `full` load plus every `delta` after it are what the table holds).
+
+In delta mode a month that is loaded again (corrected by the source) is in Bronze twice – both versions with their own `_landing_run_id`;
+Silver keeps the newest version per key.
 
 ## 4. Silver (schema `silver`)
 
@@ -229,7 +245,7 @@ erDiagram
 | `weather_station` | station | `bronze.frost_stations` | municipality matched by code, else by unique name |
 | `temperature_station_daily` | station × day | `bronze.frost_observations` | UTC → `Europe/Oslo` date; `PT0H` series first |
 | `temperature_municipality_daily` | municipality × day | the two above + `municipality` | average of own stations, else county average |
-| `norgespris_price_area_daily` | day × price area × **consumption group** × band | `bronze.norgespris_consumption_per_group_eac_mba` | optional input |
+| `norgespris_price_area_daily` | day × price area × **consumption group** × band | `bronze.norgespris_consumption_per_group_eac_mba` (hourly → summed to days) | optional input |
 | `norgespris_count_daily` | municipality × day × **consumption group** | `bronze.norgespris_count_per_municipality_consumption_group` | optional input; group names standardised |
 | `private_split_daily` | municipality × day | `consumption_daily` (private) + the two Norgespris tables + `municipality` | **distribution key** private → household + cabin, see [§7](#7-measures-and-formulas) |
 | `rejects` | one rejected record | all cleaning steps | `run_id, dataset, rule_id, record` (JSON) – replaced each run |
